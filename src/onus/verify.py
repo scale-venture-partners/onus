@@ -21,6 +21,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from onus import numbers
 from onus.claims import Claim
 from onus.evidence import Evidence
 
@@ -52,9 +53,19 @@ class Failure:
     claim: Claim
     raw: str
     kind: str
+    quantity: numbers.Quantity | None = None
+    stated: str = ""  # what the evidence's cell for the same row and period states instead
+    source: str | None = None
+    missing: bool = True  # tier 1 found no number like it either
+    known_row: bool = False  # the evidence has a table row with this number's label
 
     @property
     def code(self) -> str:
+        return "ONS005" if self.stated else self.unstated
+
+    @property
+    def unstated(self) -> str:
+        """The rule for a number the evidence does not hold, whatever its row says."""
         if self.kind in ("year", "quarter", "date", "duration"):
             return "ONS002"
         if self.kind == "count" and self.value <= SMALL_COUNT:
@@ -76,20 +87,18 @@ def check_numbers(claim: Claim, evidence: Evidence) -> list[Failure]:
     failures, derived = [], False
     said = f"{claim.block.context} {claim.subject or ''} {claim.text}"
     for q in claim.quantities:
-        hit = next(((p, e) for p in evidence.passages for e in p.quantities
-                    if q.matches(e) and p.can_support(e, said)), None)
+        hit = next(((p, e) for p, e in evidence.stating(q) if p.can_support(e, said)), None)
         if hit:
             if claim.evidence_source is None:
                 p, e = hit
                 claim.evidence_source, claim.quote = p.source, _snippet(p.text, e.start, e.end)
             continue
-        made = next(((p, d) for p in evidence.passages for i, d in enumerate(p.derived)
-                     if q.matches(d) and p.can_derive(i, said)), None)
+        made = next(((p, d) for p, i, d in evidence.deriving(q) if p.can_derive(i, said)), None)
         if made:
             derived = True
             claim.derivations.append(f"{q.raw} = {made[1].raw} in {made[0].source}")
             continue
-        failures.append(Failure(claim, q.raw, q.kind))
+        failures.append(Failure(claim, q.raw, q.kind, q))
     if claim.quantities:
         claim.status = "unsupported" if failures else ("derived" if derived else "supported")
     return failures

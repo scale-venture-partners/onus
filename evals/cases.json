@@ -96,6 +96,21 @@
         {"code": "ONS001", "number": "0.8", "text": "Fares, Night shuttle: 0.8"}
       ],
       "clean": ["Fare revenue ($M), This year: 2.4", "Fares, This year: 2.4"]
+    },
+    {
+      "name": "memo: quarterly results table",
+      "document": "fixtures/bike_share_results.md",
+      "evidence": ["fixtures/bike_share_filing.md"],
+      "expect": [
+        {"code": "ONS005", "number": "$5,817", "text": "| Fare revenue | $6,412 | $5,817 | $5,523 |"},
+        {"code": "ONS005", "number": "3,802", "text": "| Pass revenue | 2,208 | 3,802 | 2,153 |"},
+        {"code": "ONS001", "number": "$5,523", "text": "| Fare revenue | $6,412 | $5,817 | $5,523 |"},
+        {"code": "ONS001", "number": "2,153", "text": "| Pass revenue | 2,208 | 3,802 | 2,153 |"},
+        {"code": "ONS002", "number": "March 31", "text": "Three Months Ended March 31, 2025"},
+        {"code": "ONS001", "number": "$914 thousand", "text": "Winter storage rent came to $914 thousand."}
+      ],
+      "clean": ["$6,412", "2,208", "| Total revenue | 8,620 | 7,160 | 7,676 |",
+                "| Staff costs | 2,953 | 2,617 | 2,815 |", "| Net income | 1,771 | 852 | 1,211 |"]
     }
   ]
 }

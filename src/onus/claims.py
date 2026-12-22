@@ -16,7 +16,7 @@ claim of its own -- so a missed extraction is still a checked number.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -61,7 +61,7 @@ class Claim:
     subject: str
     source: str  # "model" | "scan"
     quantities: list[numbers.Quantity] = field(default_factory=list)
-    status: str = "unchecked"  # supported | derived | unsupported | contradicted | unchecked
+    status: str = "unchecked"  # supported | derived | unsupported | contradicted | uncheckable | unchecked
     evidence_source: str | None = None
     quote: str | None = None
     reason: str = ""
@@ -140,6 +140,8 @@ def merge(doc: Document, extracted: list[ExtractedClaim]) -> tuple[list[Claim], 
                 by_sentence.setdefault(_sentence_around(text, q.start, q.end), []).append(q)
         for sentence, qs in by_sentence.items():  # one claim per sentence, however many numbers it holds
             kind = "temporal" if all(q.temporal for q in qs) else "quantitative"
+            at = max(0, text.find(sentence))
+            qs = [replace(q, start=q.start - at, end=q.end - at) for q in qs]
             claim = Claim(len(claims), block, sentence, kind, "", "scan", qs)
             claims.append(claim)
             missed.append(claim)

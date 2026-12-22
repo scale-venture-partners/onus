@@ -67,10 +67,10 @@ def test_list_rules_and_explain(capsys):
 
 
 def test_select_and_ignore_follow_ruff_and_no_llm_drops_model_rules():
-    assert active() == {"ONS001", "ONS002", "ONS003", "ONS101", "ONS102"}
-    assert active(llm=False) == {"ONS001", "ONS002", "ONS003"}
+    assert active() == {"ONS001", "ONS002", "ONS003", "ONS005", "ONS101", "ONS102"}
+    assert active(llm=False) == {"ONS001", "ONS002", "ONS003", "ONS005"}
     assert active(select=("ONS0",), extend_select=("ONS201",), ignore=("ONS003",)) == \
-        {"ONS001", "ONS002", "ONS004", "ONS201"}
+        {"ONS001", "ONS002", "ONS004", "ONS005", "ONS006", "ONS201"}
 
 
 def test_config_from_onus_toml_and_pyproject(tmp_path):

@@ -41,6 +41,15 @@ RULES = {r.code: r for r in [
     Rule("ONS004", "derived-number", "A number supported only by arithmetic on the evidence",
          "'Down 33%' from '1.4x, down from 2.1x' is honest arithmetic, but a reader cannot see it. Off by default; "
          "turn it on to list every number that needs its working shown.", severity="info", default=False),
+    Rule("ONS005", "contradicted-number", "A table number the evidence states differently for the same row and period",
+         "Where the evidence has a table cell with the same row label, for the same period, and it holds another "
+         "value, the document's number is wrong or the two are not the same measure. It is reported even when the "
+         "number appears elsewhere in the evidence, as one copied from the next column does. The message gives the "
+         "evidence's value."),
+    Rule("ONS006", "uncovered-period", "A number for a period the evidence has no column for",
+         "A fourth-quarter column checked against an annual report cannot be confirmed or faulted. Such numbers are "
+         "counted in a note and left out of ONS001 to ONS003; turn this on to list them. It applies only when the "
+         "evidence itself holds statements: tables with dated columns.", severity="info", default=False),
     Rule("ONS101", "unsupported-claim", "A factual claim the evidence does not support",
          "A model judged the claim against the most relevant evidence passages and found nothing that states or "
          "implies it.", severity="warning", llm=True),

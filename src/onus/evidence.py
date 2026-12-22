@@ -39,6 +39,7 @@ import os
 import re
 import subprocess
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -112,6 +113,9 @@ class Cell:
     label: str
     column: str
     section: str = ""
+    table: int = field(default=0, compare=False)  # which of a text's tables it is in
+    row: int = field(default=0, compare=False)
+    dated: str = field(default="", compare=False)  # `column` with the year its table states beside or above it
 
 
 def _parts(line: str, offset: int) -> list[tuple[int, int, str]]:
@@ -144,8 +148,9 @@ def _worded(sentence: str, q: numbers.Quantity) -> bool:
 
 
 def _slots(line: str) -> list[str]:
-    """A row's cells in place, empty ones kept and lone currency signs dropped."""
-    return [t for t in (piece.strip() for piece in line.split("|")) if t not in ("$", "€", "£")]
+    """A row's cells in place, empty ones kept and lone currency signs dropped, but not a "$ | %" heading."""
+    slots = [piece.strip() for piece in line.split("|")]
+    return slots if "%" in slots else [t for t in slots if t not in ("$", "€", "£")]
 
 
 def _filled(slots: list[str]) -> list[str]:
@@ -178,6 +183,9 @@ def _columns(headers: list[tuple[list[str], list[str]]], row: list[str], places:
     return out
 
 
+_DAY = re.compile(rf"(?:as\s+of\s+|at\s+)?{numbers.MONTH}\.?\s+\d{{1,2}},?", re.I)
+
+
 def table_cells(text: str) -> list[Cell]:
     """Every number filling a cell after the first in each `a | b | c` row of `text`, with its row's
     label and the headers above its column. Only a statement's rows count: those under a unit note
@@ -186,11 +194,16 @@ def table_cells(text: str) -> list[Cell]:
     headers: list[tuple[list[str], list[str]]] = []
     in_data, stated, pos, section = False, False, 0, ""
     pending: list[Cell] = []  # a bare headerless row's cells, kept once a second row shows it is a table
+    table = 0
+    outer: list[tuple[list[str], list[str]]] = []  # the headers above a "2022" row partway down a table
+    stub = ""  # the heading of the label column, if it names a year: "2020: | First Quarter"
     noted = False  # the last line was a unit note: a blank line before its table keeps it
-    for line in text.split("\n"):
+    for n, line in enumerate(text.split("\n")):
         start, pos = pos, pos + len(line) + 1
         if not line.strip():
+            outer, stub = [], ""
             headers, in_data, stated, section, pending = [], False, stated and noted, "", []
+            table += 1
             continue
         if _SEPARATOR.fullmatch(line.strip()):
             continue  # "|---|:---:|" only rules a markdown table
@@ -204,7 +217,8 @@ def table_cells(text: str) -> list[Cell]:
         years = bool(values) and all(_YEAR.fullmatch(t) for _, _, t in values) and not in_data
         named = [t for _, _, t in parts if not _DASHES.fullmatch(t)]
         if (not values and short and len(named) == 1 and (row or named[0].endswith(":"))
-                and not numbers.PERIOD_HEADER.search(line) and not numbers.UNIT_NOTE.search(line)):
+                and not _DAY.fullmatch(named[0]) and not numbers.PERIOD_HEADER.search(line)
+                and not numbers.UNIT_NOTE.search(line)):
             section = named[0].rstrip(":")  # "Operating income:" heads the rows below it
             continue
         if values and not years:
@@ -217,7 +231,9 @@ def table_cells(text: str) -> list[Cell]:
                     places.append(at)
                     at += 1
                 columns = _columns(headers, row_slots, places)
-                found = [Cell(a, b, parts[0][2], c, section) for (a, b, _), c in zip(values, columns, strict=True)]
+                dated = _columns([*outer, *headers], row_slots, places) if outer else columns
+                found = [Cell(a, b, parts[0][2], c, section, table, n, f"{stub} {d}".strip())
+                         for (a, b, _), c, d in zip(values, columns, dated, strict=True)]
                 if stated or headers or pending or re.search(r"[$€£%]", line):
                     out += pending + found
                     pending = []
@@ -225,10 +241,14 @@ def table_cells(text: str) -> list[Cell]:
                     pending = found
         elif short and (numbers.PERIOD_HEADER.search(line) or (row and not in_data)):
             if in_data:
+                lone = row and len(named) == 1 and _YEARS.fullmatch(named[0].rstrip(":")) is not None
+                outer, stub = (outer or headers) if lone else [], ""
                 headers, in_data = [], False
             stated = stated or bool(numbers.PERIOD_HEADER.search(line))
             cells = [t for _, _, t in parts if not numbers.UNIT_NOTE.search(t) and not _DASHES.fullmatch(t)]
             if cells:
+                if row and len(cells) > 1 and _YEARS.search(first := line.strip().strip("|").split("|")[0]):
+                    stub = first.strip()
                 slots = ["" if numbers.UNIT_NOTE.search(t) or _DASHES.fullmatch(t) else t for t in _slots(line)]
                 headers = [*headers[-3:], (_filled(slots), cells)]  # a table's header is a few rows at most
     return out
@@ -422,6 +442,29 @@ class Passage:
         return text[bounds[-1] if bounds else 0:stop.start() if stop else len(text)]
 
 
+class _ByValue:
+    """Quantities found by value, so a claim is compared only with those near it. `entries` holds each
+    one with its passage and its place in that passage's list."""
+
+    def __init__(self, entries: list[tuple[Passage, int, numbers.Quantity]]):
+        self.entries = entries
+        order = sorted((e.value, i) for i, (_, _, e) in enumerate(entries)
+                       if e.kind != "number" and math.isfinite(e.value))
+        self.values = [v for v, _ in order]
+        self.positions = [i for _, i in order]
+        self.plain = [i for i, (_, _, e) in enumerate(entries) if e.kind == "number"]
+
+    def matching(self, q: numbers.Quantity) -> Iterator[tuple[Passage, int, numbers.Quantity]]:
+        # A magnitude reads as itself, as a percentage or at its table's scale; a fraction allows a whole unit.
+        readings = {1.0, 100.0, q.scale} if q.kind == "number" else {1.0}
+        near = set(self.plain)
+        for scale in readings:
+            value, slack = q.value * scale, (q.tolerance * 2 + 1e-6) * scale
+            near.update(self.positions[bisect.bisect_left(self.values, value - slack):
+                                       bisect.bisect_right(self.values, value + slack)])
+        return (self.entries[i] for i in sorted(near) if q.matches(self.entries[i][2]))
+
+
 @dataclass
 class Evidence:
     passages: list[Passage] = field(default_factory=list)
@@ -433,10 +476,27 @@ class Evidence:
         for i, chunk in enumerate(_chunks(text)):
             name = f"{source}#{i + 1}" if i else source
             self.passages.append(Passage(name, chunk, kind, strict, header, plain, unit))
-        self.__dict__.pop("_index", None)
+        for cached in ("_index", "_stated", "_derived"):
+            self.__dict__.pop(cached, None)
 
     def __bool__(self) -> bool:
         return bool(self.passages)
+
+    @cached_property
+    def _stated(self) -> _ByValue:
+        return _ByValue([(p, i, e) for p in self.passages for i, e in enumerate(p.quantities)])
+
+    @cached_property
+    def _derived(self) -> _ByValue:
+        return _ByValue([(p, i, d) for p in self.passages for i, d in enumerate(p.derived)])
+
+    def stating(self, q: numbers.Quantity) -> Iterator[tuple[Passage, numbers.Quantity]]:
+        """Every quantity in the evidence that states `q`, with its passage, in reading order."""
+        return ((p, e) for p, _, e in self._stated.matching(q))
+
+    def deriving(self, q: numbers.Quantity) -> Iterator[tuple[Passage, int, numbers.Quantity]]:
+        """Every change or ratio the evidence licenses that matches `q`, with its index in its passage."""
+        return self._derived.matching(q)
 
     def contains(self, quote: str) -> Passage | None:
         """The passage holding `quote` word for word.

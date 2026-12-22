@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- ONS005: a table number that differs from the evidence's cell for the same
+  row and period is reported with the evidence's value, even if the number
+  appears elsewhere in the evidence. A cell that agrees is supported.
+
+- A number in a column for a period the evidence's statements do not cover is
+  counted in a note and no longer reported as ONS001 to ONS003, unless its row
+  holds a contradicted number. ONS006, off by default, lists them, and the JSON
+  report counts them as `unchecked` and gives a claim with no other failure the
+  status `uncheckable`. A run with only such numbers exits 0.
+
+- A "$ | %" pair of column headings no longer shifts the headings beside it, and
+  a date alone on a header row is read as a header.
+
+- `--top N` prints each document's strongest findings. `--report` still has them
+  all. A finding about a number has
+  a `start` in the JSON report, the number's position in its snippet.
+
+- Checking a long filing takes a fraction of the time: quantities are looked up
+  by value.
+
 - A statement's cell in the evidence supports a claim only if its row label
   or column header shares a word with the claim, a cell under a six-month
   column only a claim that names the half, and one under an annual column any

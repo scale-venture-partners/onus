@@ -4,12 +4,14 @@ Pictures are collected alongside, for the model to transcribe (images.py)."""
 
 from __future__ import annotations
 
+import bisect
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from onus import numbers
+from onus.evidence import Cell, table_cells
 
 # A block that is only a short number is a page number or a list marker.
 _BARE_NUMBER = re.compile(r"^\s*\d{1,3}\s*$")
@@ -28,6 +30,7 @@ class Block:
     unit: str = ""  # the currency and scale that value's chart or table names ("$B"), if it names one
     cells: bool = False  # a table row or cell: a bare number filling a cell is money in `unit`
     context: str = ""  # a table's caption and header row, which say what its numbers are about
+    places: tuple[Cell, ...] = ()  # the table cells its numbers sit in, by position in `text`
 
 
 @dataclass(frozen=True)
@@ -72,7 +75,7 @@ class Document:
             text = " ".join(block.text.split())
             if not text or _BARE_NUMBER.match(text) and not block.context:  # a page number, not a table cell
                 continue
-            if (block.label, text) in seen:  # a slide repeats its eyebrow, a table its header
+            if (block.label, text) in seen and not block.places:  # a slide repeats its eyebrow, a table its header
                 continue
             seen.add((block.label, text))
             self.blocks.append(replace(block, id=len(self.blocks), text=text))
@@ -123,7 +126,14 @@ def _row_unit(label: str, table_unit: str) -> str:
     return "" if numbers.NOT_MONEY.search(label) else table_unit
 
 
-def _table(label: str, rows: list[list[str]], caption: str) -> list[Block]:
+def _within(line: str, index: int, places: tuple[Cell, ...]) -> tuple[Cell, ...]:
+    """The place of a row's cell number `index`, positioned within that cell alone."""
+    start = sum(len(piece) + 3 for piece in line.split(" | ")[:index])
+    end = start + len(line.split(" | ")[index])
+    return tuple(replace(c, start=c.start - start, end=c.end - start) for c in places if start <= c.start < end)
+
+
+def _table(label: str, rows: list[list[str]], caption: str, number: int) -> list[Block]:
     """A pptx or docx table: the header row and caption say what every cell below is about and in."""
     if not rows:
         return []
@@ -131,14 +141,29 @@ def _table(label: str, rows: list[list[str]], caption: str) -> list[Block]:
     unit = _table_unit(caption, header)
     context = " ".join([caption, *header]).strip()
     out = [Block(0, label, cell, context=context) for cell in header]
+    lines = [" | ".join(" ".join(cell.replace("|", " ").split()) for cell in row) for row in rows]
+    located = {n: tuple(replace(c, table=number) for c in cells) for n, cells in _places(lines).items()}
     ranks = {i for i, h in enumerate(header) if _RANK.fullmatch(h.strip()) or i == 0 and not h.strip()}
     money = [not numbers.COUNTED.search(h) or _unit_of(h) is not None for h in header]
-    for row in rows[1:]:
+    for n, row in enumerate(rows[1:], start=1):
         row_unit = _row_unit(row[0], unit) if row else ""
         out += [Block(0, label, cell, unit=row_unit if i >= len(money) or money[i] else "",
                       cells=bool(row_unit) and i > 0 and (i >= len(money) or money[i]),
-                      context=f"{context} {row[0]}" if i else context)
+                      context=f"{context} {row[0]}" if i else context,
+                      places=_within(lines[n], i, located.get(n, ())))
                 for i, cell in enumerate(row) if not (i in ranks and _BARE_NUMBER.match(cell))]
+    return out
+
+
+def _places(lines: list[str]) -> dict[int, tuple[Cell, ...]]:
+    """Each line's table cells, positioned within the line."""
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line) + 1)
+    out: dict[int, tuple[Cell, ...]] = {}
+    for cell in table_cells("\n".join(lines)):
+        i = bisect.bisect_right(starts, cell.start) - 1
+        out[i] = (*out.get(i, ()), replace(cell, start=cell.start - starts[i], end=cell.end - starts[i]))
     return out
 
 
@@ -202,6 +227,7 @@ def _pptx(path: Path) -> tuple[list[Block], list[Figure]]:
 
     texts: list[Block] = []
     figures: list[Figure] = []
+    tables = 0
     for n, slide in enumerate(Presentation(str(path)).slides, start=1):
         pictures = graphs = 0
         title = slide.shapes.title.text_frame.text if slide.shapes.title is not None else ""
@@ -226,8 +252,10 @@ def _pptx(path: Path) -> tuple[list[Block], list[Figure]]:
                 figures.append(Figure(f"slide {n}", pictures, part.blob, _media(part.content_type), _alt(alt)))
                 continue
             if getattr(shape, "has_table", False) and shape.has_table:
+                tables += 1
                 rows = [[c.text_frame.text for c in row.cells] for row in shape.table.rows]
-                texts += [replace(b, text=p) for b in _table(f"slide {n}", rows, title) for p in b.text.split("\n")]
+                texts += [replace(b, text=p) for b in _table(f"slide {n}", rows, title, tables)
+                          for p in b.text.split("\n")]
             elif shape.has_text_frame:
                 for paragraph in shape.text_frame.text.split("\n"):
                     texts.append(Block(0, f"slide {n}", paragraph))
@@ -258,13 +286,15 @@ def _docx(path: Path) -> tuple[list[Block], list[Figure]]:
     for t, table in enumerate(d.tables, start=1):
         before = table._tbl.getprevious()
         caption = "".join(before.xpath(".//w:t/text()")) if before is not None and before.tag.endswith("}p") else ""
-        texts += _table(f"table {t}", [[cell.text for cell in row.cells] for row in table.rows], caption)
+        texts += _table(f"table {t}", [[cell.text for cell in row.cells] for row in table.rows], caption, t)
         pictures(f"table {t}", table._tbl)  # once per table: a merged cell is listed per column
     return texts, figures
 
 
 def _text(path: Path) -> tuple[list[Block], list[Figure]]:
-    return _text_tables(path.read_text().splitlines()), []
+    lines = [" ".join(line.split()) for line in path.read_text().splitlines()]
+    places = _places(lines)
+    return [replace(b, places=places.get(i, ())) for i, b in enumerate(_text_tables(lines))], []
 
 
 READERS = {".pptx": _pptx, ".docx": _docx, ".md": _text, ".txt": _text, ".markdown": _text}
